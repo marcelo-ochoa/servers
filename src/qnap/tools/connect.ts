@@ -2,6 +2,22 @@ import { CallToolRequest } from "@modelcontextprotocol/sdk/types.js";
 
 let nas_host: string | null = null;
 let nas_sid: string | null = null;
+let nas_credentials: { host: string; user: string; password: string } | null = null;
+let renewing_session = false;
+
+// A QTS session (the NAS_SID cookie) expires after a while. Once it does, the
+// NAS keeps answering HTTP 200, but the payload carries authPassed=0 (or a
+// negative auth_code) and no data, so the parsers return empty results
+// instead of raising an error. Renewing the session and replaying the request
+// keeps the server usable without having to restart it.
+const SESSION_EXPIRED_PATTERNS = [
+    /<authPassed>\s*(?:<!\[CDATA\[)?0(?:\]\]>)?\s*<\/authPassed>/i,
+    /<auth_code>\s*-\d+\s*<\/auth_code>/i,
+];
+
+function isSessionExpired(body: string): boolean {
+    return SESSION_EXPIRED_PATTERNS.some((pattern) => pattern.test(body));
+}
 
 export function getNasHost(): string | null {
     return nas_host;
@@ -19,6 +35,7 @@ export function setNasConnection(host: string, sid: string): void {
 export function clearNasConnection(): void {
     nas_host = null;
     nas_sid = null;
+    nas_credentials = null;
 }
 
 export async function initializeApi(host: string, username?: string, password?: string) {
@@ -43,6 +60,7 @@ export async function initializeApi(host: string, username?: string, password?: 
 
         if (sid) {
             setNasConnection(host, sid);
+            nas_credentials = { host, user, password: pwd };
         } else {
             throw new Error(`Login failed. Response: ${text}`);
         }
@@ -51,7 +69,7 @@ export async function initializeApi(host: string, username?: string, password?: 
     }
 }
 
-async function fetchWithTimeout(url: string, options: any = {}, timeout = 60000) {
+async function fetchWithTimeoutOnce(url: string, options: any = {}, timeout = 60000) {
     const controller = new AbortController();
     const id = setTimeout(() => controller.abort(), timeout);
 
@@ -76,6 +94,30 @@ async function fetchWithTimeout(url: string, options: any = {}, timeout = 60000)
         clearTimeout(id);
         throw error;
     }
+}
+
+async function fetchWithTimeout(url: string, options: any = {}, timeout = 60000) {
+    const response = await fetchWithTimeoutOnce(url, options, timeout);
+
+    // Nothing to renew with (not connected yet, or we are already inside a
+    // renewal), so the response is returned untouched.
+    if (!nas_credentials || renewing_session) {
+        return response;
+    }
+
+    const body = await response.clone().text();
+    if (!isSessionExpired(body)) {
+        return response;
+    }
+
+    renewing_session = true;
+    try {
+        await initializeApi(nas_credentials.host, nas_credentials.user, nas_credentials.password);
+    } finally {
+        renewing_session = false;
+    }
+
+    return fetchWithTimeoutOnce(url, options, timeout);
 }
 
 export async function connectHandler(request: CallToolRequest) {
