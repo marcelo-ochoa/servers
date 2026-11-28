@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Session renewal**: The QTS session (`NAS_SID` cookie) is now renewed automatically when it expires. The NAS keeps answering HTTP 200 once the session has expired, but the payload carries `authPassed=0` and no data, so the tools used to silently return empty results (no disks, no volumes, empty system report) instead of reporting an error. The server now detects the expired session, logs in again and replays the request.
+
 ## [1.0.8] - 2026-03-11
 
 ### Changed
